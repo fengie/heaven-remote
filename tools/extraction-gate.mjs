@@ -6,7 +6,21 @@ import { fileURLToPath } from 'node:url';
 // Source-only extraction check. NOT a signer, installation receipt or universal DLP.
 const HEX = /^[a-f0-9]{64}$/;
 const MAX_FILE = 1024 * 1024;
-const fail = code => { throw new Error(code); };
+const FAILURE_CODES = new Set([
+  'EXTRACTION_PATH', 'EXTRACTION_ROOT_ALIAS', 'EXTRACTION_LINK', 'EXTRACTION_PARENT',
+  'EXTRACTION_FILE', 'EXTRACTION_PRIVATE_VALUE', 'EXTRACTION_CLAIM', 'EXTRACTION_IMPORTS',
+  'EXTRACTION_IMPORT', 'EXTRACTION_DUPLICATE', 'EXTRACTION_PROVENANCE', 'EXTRACTION_HASH',
+  'EXTRACTION_PRIVATE_ARTIFACT', 'EXTRACTION_SCAN_BOUND', 'EXTRACTION_ARGUMENTS',
+  'EXTRACTION_MANIFEST_JSON_INVALID', 'EXTRACTION_FAILED'
+]);
+class ExtractionFailure extends Error {
+  constructor(code) {
+    const safeCode = FAILURE_CODES.has(code) ? code : 'EXTRACTION_FAILED';
+    super(safeCode);
+    this.code = safeCode;
+  }
+}
+const fail = code => { throw new ExtractionFailure(code); };
 export const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export function safeFile(root, relative) {
@@ -91,7 +105,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     if (process.argv.length > 3) fail('EXTRACTION_ARGUMENTS');
     const root = path.resolve(process.argv[2] ?? '.');
-    const manifest = JSON.parse(safeFile(root, 'recovery-manifest.json').toString('utf8'));
+    const manifestText = safeFile(root, 'recovery-manifest.json').toString('utf8');
+    let manifest;
+    try { manifest = JSON.parse(manifestText); }
+    catch { fail('EXTRACTION_MANIFEST_JSON_INVALID'); }
     console.log(JSON.stringify({ ...verifyExtraction(root, manifest), scan: scanPublicTree(root) }, null, 2));
-  } catch (error) { console.error(error.message); process.exitCode = 1; }
+  } catch (error) {
+    // Parser and filesystem diagnostics can include input text or local paths.
+    const code = error instanceof ExtractionFailure && FAILURE_CODES.has(error.code)
+      ? error.code : 'EXTRACTION_FAILED';
+    console.error(code);
+    process.exitCode = 1;
+  }
 }
