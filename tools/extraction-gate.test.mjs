@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { sha256, safeFile, assertPublicText, verifyExtraction, scanPublicTree } from './extraction-gate.mjs';
 function fixture(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'extraction-')));
@@ -70,4 +72,46 @@ test('invalid UTF8 and oversized files fail closed', t => {
   const {root}=fixture(t); const file=path.join(root,'bad.txt');
   fs.writeFileSync(file,Buffer.from([0xff])); assert.throws(()=>safeFile(root,'bad.txt'));
   fs.writeFileSync(file,Buffer.alloc(1024*1024+1)); assert.throws(()=>safeFile(root,'bad.txt'),/EXTRACTION_FILE/);
+});
+
+const gatePath = fileURLToPath(new URL('./extraction-gate.mjs', import.meta.url));
+const runGate = root => spawnSync(process.execPath, [gatePath, root], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+
+test('CLI emits a fixed diagnostic for malformed manifest input', t => {
+  const { root } = fixture(t);
+  const canary = 'SYNTHETIC_MANIFEST_INPUT';
+  fs.writeFileSync(path.join(root, 'recovery-manifest.json'), `{"test":${canary}}`);
+  const result = runGate(root);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.ok(!result.stderr.includes(canary), 'diagnostic disclosed synthetic input');
+  assert.ok(result.stderr.trim() === 'EXTRACTION_MANIFEST_JSON_INVALID', 'expected a fixed manifest error code');
+});
+
+test('CLI emits a fixed diagnostic for a filesystem failure', t => {
+  const { root } = fixture(t);
+  const result = runGate(root);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, '');
+  assert.ok(!result.stderr.includes(root), 'diagnostic disclosed the fixture root');
+  assert.ok(result.stderr.trim() === 'EXTRACTION_FAILED', 'expected a fixed generic error code');
+});
+
+test('CLI retains source-only success and its own public validation code', t => {
+  const { root, manifest } = fixture(t);
+  const manifestPath = path.join(root, 'recovery-manifest.json');
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+  const success = runGate(root);
+  assert.equal(success.status, 0);
+  assert.equal(success.stderr, '');
+  const output = JSON.parse(success.stdout);
+  assert.equal(output.scope, 'source-only');
+  assert.equal(output.installationVerified, false);
+  assert.equal(output.behaviorVerified, false);
+
+  fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, delivery: 'installed' }));
+  const refused = runGate(root);
+  assert.equal(refused.status, 1);
+  assert.equal(refused.stdout, '');
+  assert.ok(refused.stderr.trim() === 'EXTRACTION_CLAIM', 'expected the gate-owned validation code');
 });
